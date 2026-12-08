@@ -1,0 +1,9 @@
+import pytesseract
+import cv2
+
+imagem = cv2.imread("caminho_entrada")
+
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+texto = pytesseract.image_to_string(imagem)
+
+print(texto)
