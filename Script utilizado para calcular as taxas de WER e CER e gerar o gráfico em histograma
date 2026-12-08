@@ -10,6 +10,8 @@ import numpy as np
 PASTA_TESSERACT = r"C:\Users\gusta\Desktop\UFJF\Projeto TI\Transcrições\Transcrições - Copia"
 PASTA_MANUAL = r"C:\Users\gusta\Desktop\UFJF\Projeto TI\Transcrições\Transcrição Manual"
 
+ARQUIVO_GRAFICO = r"C:\Users\gusta\Desktop\UFJF\TCC\grafico_cer_wer.png"
+
 IGNORAR_MAIUSCULAS = False
 REMOVER_PONTUACAO = False
 REMOVER_ACENTOS = False
@@ -96,6 +98,65 @@ def cer_wer_do_par(ref, hip):
     return erros_c, len(ref_c), erros_w, len(pal_ref)
 
 
+def pct(valor):
+    return f"{valor:.1f}".replace(".", ",") + "%"
+
+
+def gerar_grafico(cers, wers, cer_global, wer_global, caminho):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.ticker import MaxNLocator
+    except ImportError:
+        print("\nmatplotlib não encontrado: gráfico não gerado. "
+              "Instale com: pip install matplotlib")
+        return
+
+    AZUL, LARANJA = "#2a78d6", "#eb6834"
+    TEXTO, TEXTO_SEC, GRADE, FUNDO = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
+
+    cers = np.array(cers) * 100
+    wers = np.array(wers) * 100
+    limite = np.ceil(max(cers.max(), wers.max()) / 10) * 10
+    bins = np.arange(0, limite + 2.5, 2.5)
+
+    fig, eixos = plt.subplots(2, 1, figsize=(9, 6.8), sharex=True, facecolor=FUNDO)
+    paineis = [
+        (eixos[0], cers, AZUL, "CER (erro por caracteres)"),
+        (eixos[1], wers, LARANJA, "WER (erro por palavras)"),
+    ]
+    for ax, dados, cor, titulo in paineis:
+        ax.set_facecolor(FUNDO)
+        ax.hist(dados, bins=bins, color=cor, edgecolor=FUNDO, linewidth=1.2)
+        mediana = np.median(dados)
+        ax.axvline(mediana, color=TEXTO, linestyle="--", linewidth=1.2)
+        ax.set_title(f"{titulo}  ·  mediana {pct(mediana)} (linha tracejada)",
+                     loc="left", fontsize=11, color=TEXTO)
+        ax.set_ylabel("nº de municípios", color=TEXTO_SEC, fontsize=10)
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.tick_params(colors=TEXTO_SEC, labelsize=9)
+        ax.yaxis.grid(True, color=GRADE, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for lado in ("top", "right", "left"):
+            ax.spines[lado].set_visible(False)
+        ax.spines["bottom"].set_color(GRADE)
+        ax.tick_params(axis="y", length=0)
+
+    eixos[1].set_xlim(0, limite)
+    eixos[1].set_xlabel("Taxa de erro (%)", color=TEXTO_SEC, fontsize=10)
+
+    fig.suptitle(f"Distribuição do erro do Tesseract em {len(cers)} municípios",
+                 x=0.02, y=0.975, ha="left", fontsize=14, color=TEXTO)
+    fig.text(0.02, 0.915,
+             f"Taxa geral: CER {pct(cer_global * 100)} · WER {pct(wer_global * 100)}   "
+             f"(menor é melhor)", fontsize=10, color=TEXTO_SEC, va="bottom")
+    fig.subplots_adjust(left=0.09, right=0.98, top=0.85, bottom=0.09, hspace=0.38)
+    fig.savefig(caminho, dpi=200, facecolor=FUNDO)
+    plt.close(fig)
+    print(f"\nGráfico salvo em: {os.path.abspath(caminho)}")
+
+
 def listar(pasta):
     if not os.path.isdir(pasta):
         sys.exit(f"Erro: a pasta '{pasta}' não existe.")
@@ -157,6 +218,10 @@ def main():
     print(f"CER médio (média dos municípios):   {cer_medio * 100:.2f}%")
     print(f"WER médio (média dos municípios):   {wer_medio * 100:.2f}%")
     print("=" * 50)
+
+    if ARQUIVO_GRAFICO:
+        gerar_grafico([r[1] for r in resultados], [r[2] for r in resultados],
+                      cer_global, wer_global, ARQUIVO_GRAFICO)
 
     for rotulo, lista in (("só na pasta do Tesseract", set(tess) - set(man)),
                           ("só na pasta manual", set(man) - set(tess)),
