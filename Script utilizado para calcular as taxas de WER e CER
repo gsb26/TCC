@@ -1,0 +1,170 @@
+import os
+import re
+import sys
+import zipfile
+import unicodedata
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+PASTA_TESSERACT = r"C:\Users\gusta\Desktop\UFJF\Projeto TI\Transcrições\Transcrições - Copia"
+PASTA_MANUAL = r"C:\Users\gusta\Desktop\UFJF\Projeto TI\Transcrições\Transcrição Manual"
+
+IGNORAR_MAIUSCULAS = False
+REMOVER_PONTUACAO = False
+REMOVER_ACENTOS = False
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def ler_docx(caminho):
+    with zipfile.ZipFile(caminho) as z:
+        raiz = ET.fromstring(z.read("word/document.xml"))
+    paragrafos = []
+    for p in raiz.iter(W + "p"):
+        partes = []
+        for el in p.iter():
+            if el.tag == W + "t" and el.text:
+                partes.append(el.text)
+            elif el.tag == W + "tab":
+                partes.append("\t")
+            elif el.tag in (W + "br", W + "cr"):
+                partes.append("\n")
+        paragrafos.append("".join(partes))
+    return "\n".join(paragrafos)
+
+
+def ler_txt(caminho):
+    try:
+        with open(caminho, "r", encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        with open(caminho, "r", encoding="latin-1") as f:
+            return f.read()
+
+
+def ler_arquivo(caminho):
+    if caminho.lower().endswith(".docx"):
+        return ler_docx(caminho)
+    return ler_txt(caminho)
+
+
+def normalizar(texto):
+    texto = unicodedata.normalize("NFC", texto)
+    if IGNORAR_MAIUSCULAS:
+        texto = texto.lower()
+    if REMOVER_ACENTOS:
+        d = unicodedata.normalize("NFD", texto)
+        texto = unicodedata.normalize(
+            "NFC", "".join(c for c in d if unicodedata.category(c) != "Mn"))
+    if REMOVER_PONTUACAO:
+        texto = re.sub(r"[^\w\s]", "", texto)
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def distancia_levenshtein(a, b):
+    if len(a) > len(b):
+        a, b = b, a
+    n, m = len(a), len(b)
+    if n == 0:
+        return m
+
+    idx = np.arange(m + 1, dtype=np.int32)
+    prev = idx.copy()
+    tmp = np.empty(m + 1, dtype=np.int32)
+
+    for i in range(1, n + 1):
+        custo = (b != a[i - 1]).astype(np.int32)
+        np.minimum(prev[1:] + 1, prev[:-1] + custo, out=tmp[1:])
+        tmp[0] = i
+        prev = np.minimum.accumulate(tmp - idx) + idx
+
+    return int(prev[m])
+
+
+def cer_wer_do_par(ref, hip):
+    ref_c = np.frombuffer(ref.encode("utf-32-le"), dtype=np.uint32)
+    hip_c = np.frombuffer(hip.encode("utf-32-le"), dtype=np.uint32)
+    erros_c = distancia_levenshtein(ref_c, hip_c)
+
+    vocab = {}
+    pal_ref, pal_hip = ref.split(), hip.split()
+    ids_ref = np.array([vocab.setdefault(p, len(vocab)) for p in pal_ref], dtype=np.int32)
+    ids_hip = np.array([vocab.setdefault(p, len(vocab)) for p in pal_hip], dtype=np.int32)
+    erros_w = distancia_levenshtein(ids_ref, ids_hip)
+
+    return erros_c, len(ref_c), erros_w, len(pal_ref)
+
+
+def listar(pasta):
+    if not os.path.isdir(pasta):
+        sys.exit(f"Erro: a pasta '{pasta}' não existe.")
+    arquivos = {}
+    for nome in sorted(os.listdir(pasta)):
+        base, ext = os.path.splitext(nome)
+        if ext.lower() in (".docx", ".txt") and not nome.startswith("~$"):
+            arquivos[base] = os.path.join(pasta, nome)
+    return arquivos
+
+
+def main():
+    pasta_tess, pasta_man = PASTA_TESSERACT, PASTA_MANUAL
+    if len(sys.argv) == 3:
+        pasta_tess, pasta_man = sys.argv[1], sys.argv[2]
+
+    tess, man = listar(pasta_tess), listar(pasta_man)
+    comuns = sorted(set(tess) & set(man))
+    if not comuns:
+        sys.exit("Nenhum arquivo com o mesmo nome foi encontrado nas duas pastas.")
+
+    resultados = []
+    tot_ec = tot_nc = tot_ew = tot_nw = 0
+    vazios = []
+
+    for i, nome in enumerate(comuns, 1):
+        print(f"[{i}/{len(comuns)}] {nome}...", end="\r", flush=True)
+        ref = normalizar(ler_arquivo(man[nome]))
+        hip = normalizar(ler_arquivo(tess[nome]))
+        if not ref:
+            vazios.append(nome)
+            continue
+        ec, nc, ew, nw = cer_wer_do_par(ref, hip)
+        resultados.append((nome, ec / nc, ew / nw))
+        tot_ec += ec; tot_nc += nc
+        tot_ew += ew; tot_nw += nw
+    print(" " * 70, end="\r")
+
+    if not resultados:
+        sys.exit("Todas as transcrições manuais estão vazias.")
+
+    larg = max(len(r[0]) for r in resultados) + 2
+    print(f"{'Município':<{larg}}{'CER':>9}{'WER':>9}")
+    print("-" * (larg + 18))
+    for nome, cer, wer in resultados:
+        print(f"{nome:<{larg}}{cer * 100:>8.2f}%{wer * 100:>8.2f}%")
+
+    cer_global, wer_global = tot_ec / tot_nc, tot_ew / tot_nw
+    cer_medio = sum(r[1] for r in resultados) / len(resultados)
+    wer_medio = sum(r[2] for r in resultados) / len(resultados)
+
+    print()
+    print("=" * 50)
+    print(f"Municípios comparados: {len(resultados)}")
+    print("-" * 50)
+    print(f"CER geral (todos os textos juntos): {cer_global * 100:.2f}%")
+    print(f"WER geral (todos os textos juntos): {wer_global * 100:.2f}%")
+    print("-" * 50)
+    print(f"CER médio (média dos municípios):   {cer_medio * 100:.2f}%")
+    print(f"WER médio (média dos municípios):   {wer_medio * 100:.2f}%")
+    print("=" * 50)
+
+    for rotulo, lista in (("só na pasta do Tesseract", set(tess) - set(man)),
+                          ("só na pasta manual", set(man) - set(tess)),
+                          ("com transcrição manual vazia", set(vazios))):
+        if lista:
+            print(f"Aviso: {len(lista)} arquivo(s) {rotulo} (ignorados): "
+                  + ", ".join(sorted(lista)))
+
+
+if __name__ == "__main__":
+    main()
